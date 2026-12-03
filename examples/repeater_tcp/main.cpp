@@ -23,10 +23,7 @@ extern "C" void set_boot_phase(int phase) {
 }
 #endif
 
-#ifdef DISPLAY_CLASS
-#include "UITask.h"
-static UITask ui_task(board, display);
-#endif
+// ui_task (this directory's UITask) is defined by the variant target.cpp since 1.19.
 
 #ifndef TCP_PORT
 #define TCP_PORT 5000

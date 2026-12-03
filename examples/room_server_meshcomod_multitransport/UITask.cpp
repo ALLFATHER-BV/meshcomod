@@ -6,7 +6,7 @@
 #include <WiFi.h>
 #include <cctype>
 #include <cstring>
-#include "MyMesh.h"
+#include "../simple_room_server/MyMesh.h"
 #include <helpers/esp32/MultiTransportCompanionInterface.h>
 #include <helpers/esp32/WifiRuntimeStore.h>
 #include <helpers/HttpOtaDisplayState.h>

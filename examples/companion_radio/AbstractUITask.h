@@ -25,6 +25,11 @@ enum class UIEventType {
     ack
 };
 
+// Since 1.19 each variant's target.cpp defines `UITask ui_task(&board[, &display])`.
+// Our UIs also need the companion's serial interface, which lives in main.cpp, so
+// main.cpp provides it through this hook for the (board, display) constructors.
+BaseSerialInterface* companionSerialInterface();
+
 class AbstractUITask {
 protected:
   mesh::MainBoard* _board;
