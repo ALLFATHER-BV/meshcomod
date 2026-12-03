@@ -3,7 +3,7 @@
 #include <helpers/IdentityStore.h>
 #include <helpers/ContactInfo.h>
 #include <helpers/ChannelDetails.h>
-#include <helpers/CompanionNodePrefs.h>
+#include "NodePrefs.h"
 
 class DataStoreHost {
 public:
