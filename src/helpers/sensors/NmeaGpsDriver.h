@@ -8,7 +8,9 @@
 #include <stdlib.h>
 #include <string.h>
 #if defined(HAS_TOUCH_UI) && defined(ESP32)
-#include <helpers/esp32/TouchPrefsStore.h>   // touchPrefsGetGpsBaud — user GPS-baud override
+// The user GPS-baud override, from TouchPrefsStore. Declared, not included: a touch app
+// that ships its own TouchPrefsStore.h (wadamesh) would otherwise see two copies of it.
+uint32_t touchPrefsGetGpsBaud(uint32_t fallback);
 #endif
 
 #ifndef UART_TYPE
