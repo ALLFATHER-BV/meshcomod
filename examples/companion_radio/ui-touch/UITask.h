@@ -222,6 +222,8 @@ private:
 
 public:
 
+  // Variant target.cpp form (1.19); the display is handed over later in begin().
+  UITask(mesh::MainBoard* board, DisplayDriver* display = NULL) : UITask(board, companionSerialInterface()) { }
   UITask(mesh::MainBoard* board, BaseSerialInterface* serial)
       : AbstractUITask(board, serial), _display(NULL), _sensors(NULL), _touch_screen(TouchUiScreen::Home) {
     next_batt_chck = _next_refresh = 0;

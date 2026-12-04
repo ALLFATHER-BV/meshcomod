@@ -34,10 +34,7 @@ extern "C" void set_boot_phase(int phase) {
 #define WIFI_PWD ""
 #endif
 
-#ifdef DISPLAY_CLASS
-#include "../simple_room_server/UITask.h"
-static UITask ui_task(display);
-#endif
+// ui_task (this directory's UITask) is defined by the variant target.cpp since 1.19.
 
 MultiTransportCompanionInterface serial_interface;
 

@@ -72,6 +72,14 @@ class UITask : public AbstractUITask {
 public:
 
   UITask(mesh::MainBoard* board, MultiSerialInterface* serial) : AbstractUITask(board, serial), _display(NULL), _sensors(NULL) {
+    init();
+  }
+  // Variant target.cpp form (1.19); the display is handed over later in begin().
+  UITask(mesh::MainBoard* board, DisplayDriver* display = NULL)
+      : AbstractUITask(board, companionSerialInterface()), _display(NULL), _sensors(NULL) {
+    init();
+  }
+  void init() {
     next_batt_chck = _next_refresh = 0;
     _cached_batt_mv = 0;
     ui_started_at = 0;

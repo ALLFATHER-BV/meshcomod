@@ -168,8 +168,9 @@ static void toHostLabel(const char* name, size_t name_len, char* out, size_t out
 
 /* GLOBAL OBJECTS */
 #ifdef DISPLAY_CLASS
-  #include "UITask.h"
-  UITask ui_task(&board, &serial_interface);
+  // ui_task itself is defined by the variant target.cpp (1.19); it picks up the
+  // serial interface through this hook.
+  BaseSerialInterface* companionSerialInterface() { return &serial_interface; }
 #endif
 
 StdRNG fast_rng;
