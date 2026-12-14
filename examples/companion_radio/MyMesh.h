@@ -14,11 +14,11 @@
 #define FIRMWARE_VER_CODE 27
 
 #ifndef FIRMWARE_BUILD_DATE
-#define FIRMWARE_BUILD_DATE "3 Dec 2026"
+#define FIRMWARE_BUILD_DATE "14 Dec 2026"
 #endif
 
 #ifndef FIRMWARE_VERSION
-#define FIRMWARE_VERSION "v1.19.0"
+#define FIRMWARE_VERSION "v1.19.0.1"
 #endif
 
 #if defined(NRF52_PLATFORM) || defined(STM32_PLATFORM)
