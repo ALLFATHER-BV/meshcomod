@@ -21,6 +21,14 @@ protected:
   uint16_t _num_floor_samples;
   int32_t _floor_sample_sum;
   uint8_t _preamble_sf;
+  bool _rx_duty_enabled = false;
+  uint8_t _rx_duty_failures = 0;
+
+  bool wantsRxDutyCycle() const;
+  bool rxPacketReady();
+  bool stopRxDutyCycle();
+  virtual int16_t armRxDutyCycle() { return RADIOLIB_ERR_UNSUPPORTED; }
+  virtual int16_t stopRxDutyCycleHardware() { return _radio->standby(); }
 
   void idle();
   void startRecv();
@@ -63,8 +71,8 @@ public:
   // (buffered drain and legacy read) wait forever. pollRxDone() lets the
   // concrete wrapper report RX-done straight from the radio's IRQ register,
   // and pollRxIfNoIrq() turns that into exactly what the ISR would have done.
-  // Compiled in only where MESH_RADIO_DIO1_POLLED is defined, so IRQ boards
-  // pay nothing (not even the SPI read).
+  // In continuous RX, polling is limited to MESH_RADIO_DIO1_POLLED builds.
+  // In duty mode the wrapper polls DIO1 without SPI to recover a missed edge.
   virtual bool pollRxDone() { return false; }
   void pollRxIfNoIrq();
 
@@ -81,7 +89,7 @@ public:
 
   int getNoiseFloor() const override { return _noise_floor; }
   void triggerNoiseFloorCalibrate(int threshold) override;
-  void setCADEnabled(bool enable) override { _cad_enabled = enable; }
+  void setCADEnabled(bool enable) override;
   void resetAGC() override;
 
   void loop() override;
@@ -90,6 +98,9 @@ public:
   uint32_t getPacketsRecvErrors() const { return n_recv_errors; }
   uint32_t getPacketsSent() const { return n_sent; }
   void resetStats() { n_recv = n_sent = n_recv_errors = 0; }
+
+  void setRxDutyCycleEnabled(bool enabled);
+  bool rxDutyCycleActive() const;
 
   // --- Buffered receive (experimental) ---------------------------------------
   // The stock RX path only lifts a packet out of the radio when the main loop

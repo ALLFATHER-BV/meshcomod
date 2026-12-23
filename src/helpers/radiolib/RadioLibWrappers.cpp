@@ -12,6 +12,7 @@
 #define SAMPLING_THRESHOLD  14
 
 static volatile uint8_t state = STATE_IDLE;
+static volatile bool rx_duty_active = false;
 
 // DIO1 RX-done events, counted in the ISR while in RX state (TX-done shares the
 // same interrupt but arrives in STATE_TX_WAIT, so it is excluded). Comparing this
@@ -69,9 +70,11 @@ static
   ICACHE_RAM_ATTR
 #endif
 void setFlag(void) {
-  // fires for BOTH RxDone and TxDone; only RX state counts as a heard packet
-  if ((state & ~STATE_INT_READY) == STATE_RX) {
-    rx_evt_count++;
+  const bool receiving = (state & ~STATE_INT_READY) == STATE_RX;
+  state |= STATE_INT_READY;
+  if (receiving) {
+    // With duty cycling DIO1 also signals timeout and header/CRC errors.
+    if (!rx_duty_active) rx_evt_count++;
 #if defined(ESP32)
     if (rxq_sem && rxq_enabled && !rxq_suspend) {
       BaseType_t hpw = pdFALSE;
@@ -80,7 +83,6 @@ void setFlag(void) {
     }
 #endif
   }
-  state |= STATE_INT_READY;
 }
 
 void RadioLibWrapper::begin() {
@@ -104,6 +106,7 @@ void RadioLibWrapper::begin() {
 
 uint32_t RadioLibWrapper::getRngSeed() {
   rlwLock();
+  if (rxDutyCycleActive()) idle();
   uint32_t r = _radio->random(0x7FFFFFFF);
   rlwUnlock();
   return r;
@@ -114,23 +117,33 @@ void RadioLibWrapper::setTxPower(int8_t dbm) {
 #if defined(USE_LR2021)
   idle();
 #endif
+  if (rxDutyCycleActive()) idle();
   _radio->setOutputPower(dbm);
   rlwUnlock();
 }
 
 void RadioLibWrapper::idle() {
   rlwLock();
-  _radio->standby();
+  if (rxDutyCycleActive()) stopRxDutyCycle();
+  else _radio->standby();
   state = STATE_IDLE;   // need another startReceive()
   rlwUnlock();
 }
 
 void RadioLibWrapper::triggerNoiseFloorCalibrate(int threshold) {
+  rlwLock();
   _threshold = threshold;
   if (_num_floor_samples >= NUM_NOISE_FLOOR_SAMPLES) {  // ignore trigger if currently sampling
     _num_floor_samples = 0;
     _floor_sample_sum = 0;
   }
+  rlwUnlock();
+}
+
+void RadioLibWrapper::setCADEnabled(bool enable) {
+  rlwLock();
+  _cad_enabled = enable;
+  rlwUnlock();
 }
 
 void RadioLibWrapper::doResetAGC() {
@@ -142,9 +155,9 @@ void RadioLibWrapper::resetAGC() {
   // make sure we're not mid-receive of packet!
   if ((state & STATE_INT_READY) != 0 || isReceivingPacket()) { rlwUnlock(); return; }
 
+  stopRxDutyCycle();
   doResetAGC();
   state = STATE_IDLE;   // trigger a startReceive()
-  rlwUnlock();
 
   // Reset noise floor sampling so it reconverges from scratch.
   // Without this, a stuck _noise_floor of -120 makes the sampling threshold
@@ -153,19 +166,24 @@ void RadioLibWrapper::resetAGC() {
   _noise_floor = 0;
   _num_floor_samples = 0;
   _floor_sample_sum = 0;
+  rlwUnlock();
 }
 
 void RadioLibWrapper::loop() {
+  rlwLock();
+  if (state == STATE_RX && rxDutyCycleActive() != wantsRxDutyCycle() &&
+      !isReceivingPacket() && state == STATE_RX) {
+    state = STATE_IDLE;
+    startRecv();
+  }
   if (state == STATE_RX && _num_floor_samples < NUM_NOISE_FLOOR_SAMPLES) {
-    rlwLock();
-    if (!isReceivingPacket()) {
+    if (!rxDutyCycleActive() && !isReceivingPacket()) {
       int rssi = getCurrentRSSI();
       if (rssi < _noise_floor + SAMPLING_THRESHOLD) {  // only consider samples below current floor + sampling THRESHOLD
         _num_floor_samples++;
         _floor_sample_sum += rssi;
       }
     }
-    rlwUnlock();
   } else if (_num_floor_samples >= NUM_NOISE_FLOOR_SAMPLES && _floor_sample_sum != 0) {
     _noise_floor = _floor_sample_sum / NUM_NOISE_FLOOR_SAMPLES;
     if (_noise_floor < -120) {
@@ -177,9 +195,69 @@ void RadioLibWrapper::loop() {
     MESH_DEBUG_PRINTLN("RadioLibWrapper: noise_floor = %d", (int)_noise_floor);
     #endif
   }
+  rlwUnlock();
+}
+
+void RadioLibWrapper::setRxDutyCycleEnabled(bool enabled) {
+  rlwLock();
+  _rx_duty_enabled = enabled;
+  _rx_duty_failures = 0;
+  rlwUnlock();
+}
+
+bool RadioLibWrapper::wantsRxDutyCycle() const {
+  // Measure the initial noise floor in continuous RX. Interference detection
+  // and hardware CAD also need continuous RX whenever they are configured.
+  return _rx_duty_enabled && _rx_duty_failures < 3 && _noise_floor != 0 &&
+         !_cad_enabled && _threshold == 0;
+}
+
+bool RadioLibWrapper::rxDutyCycleActive() const {
+  return rx_duty_active;
+}
+
+bool RadioLibWrapper::stopRxDutyCycle() {
+  if (!rxDutyCycleActive()) return true;
+  const int16_t err = stopRxDutyCycleHardware();
+  rx_duty_active = false;
+  if (err != RADIOLIB_ERR_NONE) {
+    MESH_DEBUG_PRINTLN("RadioLibWrapper: stop RX duty cycle (%d)", err);
+  }
+  return err == RADIOLIB_ERR_NONE;
+}
+
+bool RadioLibWrapper::rxPacketReady() {
+  if (!rxDutyCycleActive()) return true;
+  // A delayed DIO1 edge belongs to the event already being drained.
+  state = STATE_IDLE;
+  // Standby wakes the chip before the IRQ status SPI read.
+  if (!stopRxDutyCycle()) return false;
+  const bool ready = _radio->checkIrq(RADIOLIB_IRQ_RX_DONE) > 0;
+  if (ready) rx_evt_count++;
+  return ready;
 }
 
 void RadioLibWrapper::startRecv() {
+#if defined(ESP32)
+  if (rxq_suspend) return;
+#endif
+  stopRxDutyCycle();
+  if (wantsRxDutyCycle()) {
+    // Publish RX before arming so an immediate DIO1 edge is latched as RX.
+    state = STATE_RX;
+    rx_duty_active = true;
+    const int16_t err = armRxDutyCycle();
+    if (err == RADIOLIB_ERR_NONE) {
+      _rx_duty_failures = 0;
+      return;
+    }
+    stopRxDutyCycle();
+    state = STATE_IDLE;
+    if (err == RADIOLIB_ERR_INVALID_SLEEP_PERIOD || err == RADIOLIB_ERR_UNSUPPORTED) _rx_duty_failures = 3;
+    else ++_rx_duty_failures;
+    MESH_DEBUG_PRINTLN("RadioLibWrapper: RX duty cycle (%d), using continuous RX", err);
+  }
+
   #if defined(USE_LR2021)
   _radio->standby(); // without this LR2021 can throw -706 when calling startReceive after hardware CAD when side detectors are enabled
   #endif
@@ -199,7 +277,7 @@ bool RadioLibWrapper::isInRecvMode() const {
 // Lift one completed packet out of the radio into the ring and re-arm RX.
 // Caller (the drain task) holds the radio mutex; state is RX + INT_READY.
 void RadioLibWrapper::rxqDrainOne() {
-  int len = _radio->getPacketLength();
+  int len = rxPacketReady() ? _radio->getPacketLength() : 0;
   if (len > 0) {
     uint8_t next_w = (uint8_t)((rxq_w + 1) % RXQ_SLOTS);
     if (next_w == rxq_r) {
@@ -233,25 +311,30 @@ void RadioLibWrapper::rxqDrainOne() {
 #endif
 
 void RadioLibWrapper::pollRxIfNoIrq() {
-#if defined(MESH_RADIO_DIO1_POLLED)
-  // Stand in for the DIO1 ISR on a board that cannot have one. Same effect as
-  // setFlag(): count the event, latch STATE_INT_READY so a reader will lift the
-  // packet out, and kick the drain task if the buffered path owns servicing.
   rlwLock();
-  if (!(state & STATE_INT_READY) && (state & ~STATE_INT_READY) == STATE_RX && pollRxDone()) {
-    rx_evt_count++;
+  bool needs_poll = rxDutyCycleActive();
+#if defined(MESH_RADIO_DIO1_POLLED)
+  needs_poll = true;
+#endif
+#if defined(ESP32)
+  needs_poll = needs_poll && !rxq_suspend;
+#endif
+  // In duty mode pollRxDone() reads DIO1 only, so a missed edge can recover
+  // even on interrupt-driven boards. Recheck state in case the ISR raced us.
+  if (needs_poll && state == STATE_RX && pollRxDone() && state == STATE_RX) {
+    // Duty mode must classify the IRQ after waking the chip.
+    if (!rxDutyCycleActive()) rx_evt_count++;
     state |= STATE_INT_READY;
 #if defined(ESP32)
-    if (rxq_sem && rxq_enabled && !rxq_suspend) xSemaphoreGive(rxq_sem);
+    if (rxq_sem && rxq_enabled) xSemaphoreGive(rxq_sem);
 #endif
   }
   rlwUnlock();
-#endif
 }
 
 int RadioLibWrapper::recvRaw(uint8_t* bytes, int sz) {
   int len = 0;
-  pollRxIfNoIrq();      // no-op unless this board polls (see the header)
+  pollRxIfNoIrq();      // recover a missed DIO1 edge before draining
   rlwLock();
 #if defined(ESP32)
   // Buffered path: pop a packet the drain task already lifted out of the radio.
@@ -278,9 +361,12 @@ int RadioLibWrapper::recvRaw(uint8_t* bytes, int sz) {
   }
 #endif
   if (state & STATE_INT_READY) {
-    len = _radio->getPacketLength();
+    const bool duty_cycled = rxDutyCycleActive();
+    len = rxPacketReady() ? _radio->getPacketLength() : 0;
     if (len > 0) {
       if (len > sz) { len = sz; }
+      const float snr = duty_cycled ? _radio->getSNR() : 0;
+      const float rssi = duty_cycled ? _radio->getRSSI() : 0;
       int err = _radio->readData(bytes, len);
       if (err == RADIOLIB_ERR_NONE && !lastRxHadCRC()) {
         err = RADIOLIB_ERR_LORA_HEADER_DAMAGED;  // header says no CRC, so the payload was never checked
@@ -292,7 +378,9 @@ int RadioLibWrapper::recvRaw(uint8_t* bytes, int sz) {
       } else {
       //  Serial.print("  readData() -> "); Serial.println(len);
         n_recv++;
-        _q_has_last = false;   // link stats come live from the radio again
+        _q_has_last = duty_cycled;
+        _q_last_snr = snr;
+        _q_last_rssi = rssi;
       }
     }
     #if defined(USE_LR2021)
@@ -302,21 +390,17 @@ int RadioLibWrapper::recvRaw(uint8_t* bytes, int sz) {
     #endif
   }
 
-  if (state != STATE_RX) {
-    int err = _radio->startReceive();
-    if (err == RADIOLIB_ERR_NONE) {
-      state = STATE_RX;
-    } else {
-      MESH_DEBUG_PRINTLN("RadioLibWrapper: error: startReceive(%d)", err);
-    }
-  }
+  if (state != STATE_RX) startRecv();
   rlwUnlock();
   return len;
 }
 
 bool RadioLibWrapper::isReceiving() {
   rlwLock();
-  bool r = isReceivingPacket() || isChannelActive();
+  // During autonomous RX, wait for a pending IRQ instead of probing the
+  // modem. An SPI transaction can cancel a sleep window without a software event.
+  bool r = (rxDutyCycleActive() && (state & STATE_INT_READY)) ||
+           isReceivingPacket() || isChannelActive();
   rlwUnlock();
   return r;
 }
@@ -360,8 +444,11 @@ bool RadioLibWrapper::rxQueueEnabled() const {
 
 void RadioLibWrapper::rxQueueSuspend(bool s) {
 #if defined(ESP32)
+  rlwLock();
   rxq_suspend = s;
-  if (!s && rxq_sem) xSemaphoreGive(rxq_sem);   // catch up on anything missed
+  if (s && rxDutyCycleActive()) idle();
+  if (!s && rxq_sem) xSemaphoreGive(rxq_sem);
+  rlwUnlock();
 #else
   (void)s;
 #endif
@@ -386,6 +473,7 @@ uint32_t RadioLibWrapper::getEstAirtimeFor(int len_bytes) {
 
 bool RadioLibWrapper::startSendRaw(const uint8_t* bytes, int len) {
   rlwLock();
+  if (rxDutyCycleActive()) idle();
   _board->onBeforeTransmit();
   int err = _radio->startTransmit((uint8_t *) bytes, len);
   if (err == RADIOLIB_ERR_NONE) {
@@ -426,6 +514,10 @@ bool RadioLibWrapper::isChannelActive() {
   // Every SPI touch below is serialised on the radio mutex, which is RECURSIVE, so
   // this is safe standalone and nested inside isReceiving(), which already holds it.
   rlwLock();
+  if (rxDutyCycleActive()) {
+    rlwUnlock();
+    return false;
+  }
   bool active = false;
 
   // int.thresh: RSSI-based interference detection (relative to noise floor)
@@ -449,14 +541,14 @@ bool RadioLibWrapper::isChannelActive() {
 float RadioLibWrapper::getLastRSSI() const {
   if (_q_has_last) return _q_last_rssi;   // popped ring slot's stats (buffered RX)
   rlwLock();
-  float r = _radio->getRSSI();
+  float r = rxDutyCycleActive() ? -120 : _radio->getRSSI();
   rlwUnlock();
   return r;
 }
 float RadioLibWrapper::getLastSNR() const {
   if (_q_has_last) return _q_last_snr;
   rlwLock();
-  float r = _radio->getSNR();
+  float r = rxDutyCycleActive() ? 0 : _radio->getSNR();
   rlwUnlock();
   return r;
 }

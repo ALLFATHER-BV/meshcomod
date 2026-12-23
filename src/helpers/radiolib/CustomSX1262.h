@@ -2,6 +2,7 @@
 
 #include <RadioLib.h>
 #include "MeshCore.h"
+#include "SX1262RxDutyCycle.h"
 
 class CustomSX1262 : public SX1262 {
   uint32_t _preambleMillis = 66;
@@ -98,6 +99,56 @@ class CustomSX1262 : public SX1262 {
       MESH_DEBUG_PRINTLN("SX1262 status=0x%02X device_errors=0x%04X", getStatus(), getDeviceErrors());
 
       return true;  // success
+    }
+
+    RadioLibTime_t dutyCycleAirtime(size_t len) {
+      // Adapted from RadioLib 7.8.1 (MIT, Copyright (c) 2018 Jan Gromeš).
+      // Avoid GET_PACKET_TYPE while the modem sleeps.
+      DataRate_t rate{};
+      rate.lora.spreadingFactor = spreadingFactor;
+      rate.lora.bandwidth = bandwidthKhz;
+      rate.lora.codingRate = codingRate;
+      if (codingRate < 5) rate.lora.codingRate += 4;
+      else if (codingRate == 7) rate.lora.codingRate = 8;
+
+      PacketConfig_t packet{};
+      packet.lora.preambleLength = preambleLengthLoRa;
+      packet.lora.crcEnabled = crcTypeLoRa;
+      packet.lora.implicitHeader = headerType == RADIOLIB_SX126X_LORA_HEADER_IMPLICIT;
+      packet.lora.ldrOptimize = ldrOptimize;
+      return calculateTimeOnAir(RADIOLIB_MODEM_LORA, rate, packet, len);
+    }
+
+    int16_t startRxDutyCycle() {
+      SX1262RxDutyCycle window{};
+      if (!sx1262RxDutyCycle(spreadingFactor, bandwidthKhz, tcxoDelay + 1000, window))
+        return RADIOLIB_ERR_INVALID_SLEEP_PERIOD;
+
+      constexpr auto flags = RADIOLIB_IRQ_RX_DEFAULT_FLAGS | (1UL << RADIOLIB_IRQ_PREAMBLE_DETECTED);
+      constexpr auto mask = (1UL << RADIOLIB_IRQ_RX_DONE) | (1UL << RADIOLIB_IRQ_TIMEOUT) |
+                            (1UL << RADIOLIB_IRQ_CRC_ERR) | (1UL << RADIOLIB_IRQ_HEADER_ERR);
+      const int16_t err = startReceiveDutyCycle(window.rx_us, window.sleep_us, flags, mask);
+      if (err == RADIOLIB_ERR_NONE) mod->setRfSwitchState(Module::MODE_RX);
+      return err;
+    }
+
+    int16_t stopRxDutyCycle() {
+      int16_t err = standby();
+      RADIOLIB_ASSERT(err);
+
+      // Stop an outstanding post-preamble RTC timer before normal RX or TX.
+      uint8_t rtc_stop = 0;
+      err = writeRegister(RADIOLIB_SX126X_REG_RTC_CTRL, &rtc_stop, 1);
+      RADIOLIB_ASSERT(err);
+      uint8_t event_mask = 0;
+      err = readRegister(RADIOLIB_SX126X_REG_EVENT_MASK, &event_mask, 1);
+      RADIOLIB_ASSERT(err);
+      event_mask |= 0x02;
+      return writeRegister(RADIOLIB_SX126X_REG_EVENT_MASK, &event_mask, 1);
+    }
+
+    bool rxDutyIrqPending() const {
+      return mod->hal->digitalRead(mod->getIrq()) != 0;
     }
 
     bool isReceiving() {
