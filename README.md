@@ -154,6 +154,15 @@ Other targets use the same flow with their env name (`Heltec_Wireless_Paper_comp
 
 **Outputs** (every target): app-only `out/<env>-<version>-<sha>.bin` and **merged** `out/<env>-<version>-<sha>-merged.bin` (flash from `0x0`). The merged image is also at `.pio/build/<env>/firmware-merged.bin`.
 
+### Listen for fast replies during display updates
+
+On a RadioLib companion with a display, add `-D MESH_REARM_RX_AFTER_TX` to the
+environment's build flags to resume listening before a UI update if TX has
+already completed. In a custom app, call `radio_driver.rearmRxAfterTx()`
+between chunks of long work on the same task as the mesh loop. It returns
+true when it restarts RX. Keep calling the mesh loop to process TX completion
+and incoming packets.
+
 ### Black screen after flashing
 
 If the display stays black after flashing and resetting:

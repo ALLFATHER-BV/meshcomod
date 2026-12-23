@@ -571,6 +571,9 @@ void setup() {
 void loop() {
   // Run UI first every iteration so splash can dismiss at 3s even if mesh/serial blocks later (was stuck on version screen when the_mesh.loop() ran before ui_task.loop()).
 #ifdef DISPLAY_CLASS
+#if defined(MESH_REARM_RX_AFTER_TX)
+  radio_driver.rearmRxAfterTx();
+#endif
   ui_task.loop();
 #endif
 #ifdef MULTI_TRANSPORT_COMPANION
