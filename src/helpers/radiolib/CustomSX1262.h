@@ -124,6 +124,13 @@ class CustomSX1262 : public SX1262 {
       if (!sx1262RxDutyCycle(spreadingFactor, bandwidthKhz, tcxoDelay + 1000, window))
         return RADIOLIB_ERR_INVALID_SLEEP_PERIOD;
 
+#ifdef SX126X_REGISTER_PATCH
+      // RadioLib resets the retention list to RX gain alone on every gain change.
+      const uint8_t retain[] = {2, 0x08, 0xAC, 0x08, 0xB5};
+      const int16_t status = writeRegister(RADIOLIB_SX126X_REG_RX_GAIN_RETENTION_0,
+                                           retain, sizeof(retain));
+      RADIOLIB_ASSERT(status);
+#endif
       constexpr auto flags = RADIOLIB_IRQ_RX_DEFAULT_FLAGS | (1UL << RADIOLIB_IRQ_PREAMBLE_DETECTED);
       constexpr auto mask = (1UL << RADIOLIB_IRQ_RX_DONE) | (1UL << RADIOLIB_IRQ_TIMEOUT) |
                             (1UL << RADIOLIB_IRQ_CRC_ERR) | (1UL << RADIOLIB_IRQ_HEADER_ERR);

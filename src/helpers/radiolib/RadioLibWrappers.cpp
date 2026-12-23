@@ -361,12 +361,13 @@ int RadioLibWrapper::recvRaw(uint8_t* bytes, int sz) {
   }
 #endif
   if (state & STATE_INT_READY) {
-    const bool duty_cycled = rxDutyCycleActive();
+    // A continuous RX packet can be the last one before the first sleep window.
+    const bool cache_stats = rxDutyCycleActive() || wantsRxDutyCycle();
     len = rxPacketReady() ? _radio->getPacketLength() : 0;
     if (len > 0) {
       if (len > sz) { len = sz; }
-      const float snr = duty_cycled ? _radio->getSNR() : 0;
-      const float rssi = duty_cycled ? _radio->getRSSI() : 0;
+      const float snr = cache_stats ? _radio->getSNR() : 0;
+      const float rssi = cache_stats ? _radio->getRSSI() : 0;
       int err = _radio->readData(bytes, len);
       if (err == RADIOLIB_ERR_NONE && !lastRxHadCRC()) {
         err = RADIOLIB_ERR_LORA_HEADER_DAMAGED;  // header says no CRC, so the payload was never checked
@@ -378,7 +379,7 @@ int RadioLibWrapper::recvRaw(uint8_t* bytes, int sz) {
       } else {
       //  Serial.print("  readData() -> "); Serial.println(len);
         n_recv++;
-        _q_has_last = duty_cycled;
+        _q_has_last = cache_stats;
         _q_last_snr = snr;
         _q_last_rssi = rssi;
       }
