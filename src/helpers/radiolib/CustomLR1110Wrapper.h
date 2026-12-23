@@ -38,11 +38,13 @@ public:
     return airtime < 200 ? 200 : airtime;   // at least 200 millis
   }
 
-  void onSendFinished() override {
-    RadioLibWrapper::onSendFinished();
+protected:
+  void finishTransmit() override {
+    RadioLibWrapper::finishTransmit();
     _radio->setPreambleLength(preambleLengthForSF(getSpreadingFactor())); // overcomes weird issues with small and big pkts
   }
 
+public:
   float getLastRSSI() const override { return ((CustomLR1110 *)_radio)->getRSSI(); }
   float getLastSNR() const override { return ((CustomLR1110 *)_radio)->getSNR(); }
 

@@ -12,6 +12,9 @@ struct PacketMillis {
 };
 
 class RadioLibWrapper : public mesh::Radio {
+  enum class EarlyTx : uint8_t { None, Pending, Reported };
+  EarlyTx _earlyTx = EarlyTx::None;
+
 protected:
   PhysicalLayer* _radio;
   mesh::MainBoard* _board;
@@ -28,6 +31,7 @@ protected:
   virtual bool isReceivingPacket() =0;
   virtual bool lastRxHadCRC() { return true; }
   virtual void doResetAGC();
+  virtual void finishTransmit();
 
   // Buffered-receive internals: one drained packet's link stats, returned by
   // getLastSNR/getLastRSSI while a popped ring slot is current.
@@ -50,6 +54,8 @@ public:
   int recvRaw(uint8_t* bytes, int sz) override;
   uint32_t getEstAirtimeFor(int len_bytes) override;
   bool startSendRaw(const uint8_t* bytes, int len) override;
+  // Call from the dispatcher task between loop passes, never from an ISR.
+  bool rearmRxAfterTx();
   bool isSendComplete() override;
   void onSendFinished() override;
   bool isInRecvMode() const override;

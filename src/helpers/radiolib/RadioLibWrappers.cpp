@@ -183,10 +183,11 @@ void RadioLibWrapper::startRecv() {
   #if defined(USE_LR2021)
   _radio->standby(); // without this LR2021 can throw -706 when calling startReceive after hardware CAD when side detectors are enabled
   #endif
+  // An immediate RX interrupt must survive the return from startReceive().
+  state = STATE_RX;
   int err = _radio->startReceive();
-  if (err == RADIOLIB_ERR_NONE) {
-    state = STATE_RX;
-  } else {
+  if (err != RADIOLIB_ERR_NONE) {
+    state = STATE_IDLE;
     MESH_DEBUG_PRINTLN("RadioLibWrapper: error: startReceive(%d)", err);
   }
 }
@@ -400,7 +401,27 @@ bool RadioLibWrapper::startSendRaw(const uint8_t* bytes, int len) {
   return false;
 }
 
+bool RadioLibWrapper::rearmRxAfterTx() {
+  if (state != (STATE_TX_WAIT | STATE_INT_READY)) return false;
+#if defined(ESP32)
+  if (rxq_suspend) return false;
+#endif
+  rlwLock();
+  finishTransmit();
+  // Keep the TX notification separate from the next RX interrupt.
+  _earlyTx = EarlyTx::Pending;
+  startRecv();
+  const bool listening = isInRecvMode();
+  rlwUnlock();
+  return listening;
+}
+
 bool RadioLibWrapper::isSendComplete() {
+  if (_earlyTx == EarlyTx::Pending) {
+    _earlyTx = EarlyTx::Reported;
+    n_sent++;
+    return true;
+  }
   if (state & STATE_INT_READY) {
     if ((state & ~STATE_INT_READY) != STATE_TX_WAIT) return false;  // an RX flag is not ours
     state = STATE_IDLE;
@@ -410,11 +431,19 @@ bool RadioLibWrapper::isSendComplete() {
   return false;
 }
 
-void RadioLibWrapper::onSendFinished() {
-  rlwLock();
+void RadioLibWrapper::finishTransmit() {
   _radio->finishTransmit();
   _board->onAfterTransmit();
   state = STATE_IDLE;
+}
+
+void RadioLibWrapper::onSendFinished() {
+  if (_earlyTx != EarlyTx::None) {
+    _earlyTx = EarlyTx::None;
+    return;
+  }
+  rlwLock();
+  finishTransmit();
   rlwUnlock();
 }
 
