@@ -565,6 +565,9 @@ void setup() {
   ui_task.begin(disp, &sensors, the_mesh.getNodePrefs());  // still want to pass this in as dependency, as prefs might be moved
 #endif
 
+#if defined(MESH_RX_DUTY_CYCLE) && defined(USE_SX1262)
+  radio_driver.setRxDutyCycleEnabled(true);
+#endif
   board.onBootComplete();
 }
 

@@ -163,6 +163,18 @@ If the display stays black after flashing and resetting:
 3. **Still black?** — upload the merged file again; if the flasher offers **erase**, erase first then upload (this wipes contacts and other data).
 4. **Heltec V4 only:** if a merged image still gives a black screen (while V3 is fine), try the **non-merged** `.bin` at offset `0x10000` (the device must already have a valid bootloader + partition table). Newer firmware also adds a longer pre-display delay and watchdog feeds on first boot to improve merged-boot reliability.
 
+### Reduce idle radio use on SX1262 companions
+
+Add `-D MESH_RX_DUTY_CYCLE` to an SX1262 companion environment with a direct
+DIO1 connection. The receiver alternates between listening and sleeping after
+the initial noise measurement. Short preambles can be missed and a transmission
+can interrupt reception. Leave the flag out for continuous listening.
+
+Custom applications can call `radio_driver.setRxDutyCycleEnabled(true)` and
+check `radio_driver.rxDutyCycleActive()` while receiving. Incompatible timing,
+hardware CAD or RSSI interference detection keeps RX continuous. Pass `false`
+to return to continuous RX.
+
 ---
 
 ## Releases & CI
