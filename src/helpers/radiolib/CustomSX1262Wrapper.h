@@ -13,7 +13,8 @@ class CustomSX1262Wrapper : public RadioLibWrapper {
 
 protected:
   int16_t armRxDutyCycle() override {
-#if defined(MESH_RADIO_DIO1_POLLED)
+    // SPI polling wakes a sleeping radio. Opt in only when duty RX polls DIO1 directly.
+#if defined(MESH_RADIO_DIO1_POLLED) && !defined(MESH_RADIO_POLLED_RX_DUTY_OK)
     return RADIOLIB_ERR_UNSUPPORTED;
 #else
     auto* radio = static_cast<CustomSX1262*>(_radio);
